@@ -4,6 +4,11 @@
 # (two folders) from the private repository with the secret SHOP_READ_TOKEN (a token that may only READ that
 # repository), builds, and keeps nothing but the installer files and the update files — as before.
 # Start it by hand: Actions → "Build the installers" → Run workflow.
+# MAC OFF FOR NOW – the owner, 30 Nov: only Windows is built and published (installed Macs keep their version; the
+# download page says "Mac – coming soon"). To switch the Mac back on: remove the "# " in front of the two Mac lines
+# marked "MAC OFF" below (the "Mac installer" and "Real printing check (Mac)" lines). Nothing of the Mac steps is deleted.
+# NEVER HANGS (the owner, 30 Nov): every job and every test step has a time limit; a test that does not finish is a red
+# failure with its name (60 s per test, in the test files themselves; --test-force-exit: no program left running).
 name: Build the installers
 
 on:
@@ -32,8 +37,9 @@ jobs:
       matrix:
         include:
           - { name: Windows installer, os: windows-latest }
-          - { name: Mac installer, os: macos-latest }
+          # - { name: Mac installer, os: macos-latest }   # MAC OFF for now – the owner, 30 Nov (remove the "# " to switch it back on)
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     outputs:
       version: ${{ steps.version.outputs.version }}
     defaults:
@@ -60,6 +66,7 @@ jobs:
       - name: Install
         run: npm ci --no-audit --no-fund
       - name: The shell's automatic tests
+        timeout-minutes: 15
         run: npm test
 
       # the owner's certificates, only when they are in this repository's secrets (else: unsigned, which works)
@@ -168,8 +175,9 @@ jobs:
       matrix:
         include:
           - { name: Windows, os: windows-latest }
-          - { name: Mac, os: macos-latest }
+          # - { name: Mac, os: macos-latest }   # MAC OFF for now – the owner, 30 Nov (remove the "# " to switch it back on)
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -191,6 +199,7 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - name: 'Windows: a printer that prints into a file'
         if: runner.os == 'Windows'
+        timeout-minutes: 15
         shell: pwsh
         run: |
           $out = Join-Path $env:RUNNER_TEMP 'pi-check.prn'
@@ -198,12 +207,13 @@ jobs:
           Add-PrinterDriver -Name 'Generic / Text Only'
           Add-Printer -Name 'PI Check' -DriverName 'Generic / Text Only' -PortName $out
           $env:PI_REAL_PRINTER = 'PI Check'
-          node --test --test-reporter=spec test/real-printer.test.mjs
+          node --test --test-force-exit --test-reporter=spec test/real-printer.test.mjs
           if ($LASTEXITCODE -ne 0) { throw "The real printing check failed" }
           Start-Sleep -Seconds 3
           if (Test-Path $out) { Write-Host "What reached the printer's line: $((Get-Item $out).Length) bytes" } else { Write-Host "::warning::Nothing reached the printer's line" }
       - name: 'Mac: a printer that prints into nothing'
         if: runner.os == 'macOS'
+        timeout-minutes: 15
         run: |
           sudo sh -c 'echo "FileDevice Yes" >> /etc/cups/cups-files.conf'
           sudo launchctl stop org.cups.cupsd || true
@@ -212,13 +222,14 @@ jobs:
           PPD="/System/Library/Frameworks/ApplicationServices.framework/Versions/A/Frameworks/PrintCore.framework/Versions/A/Resources/Generic.ppd"
           sudo lpadmin -p PI_Check -E -v file:/dev/null -P "$PPD"
           lpstat -p || true
-          PI_REAL_PRINTER=PI_Check node --test --test-reporter=spec test/real-printer.test.mjs
+          PI_REAL_PRINTER=PI_Check node --test --test-force-exit --test-reporter=spec test/real-printer.test.mjs
 
   release:
     name: Put the installers in a release
     needs: build
     if: inputs.release
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -230,17 +241,25 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           TAG="desktop-v$VERSION"
+          # (the owner, 30 Nov) a tiny picture in every release: the download page loads it first — when it comes, the
+          # installer is taken straight from GitHub; when it does not (GitHub blocked), through our own address
+          echo 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==' | base64 -d > files/ping.png
+          if [ -f files/Perfect-Invoicing.dmg ]; then NOTES="Windows: Perfect-Invoicing-Setup.exe · Mac (Apple chip and Intel): Perfect-Invoicing.dmg. The program updates itself from these files."; else NOTES="Windows: Perfect-Invoicing-Setup.exe (Mac: coming soon). The program updates itself from these files."; fi
           ls -la files
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" files/* --clobber -R "$GITHUB_REPOSITORY"
             gh release edit "$TAG" --latest -R "$GITHUB_REPOSITORY"
           else
-            gh release create "$TAG" files/* -R "$GITHUB_REPOSITORY" --latest --title "Perfect Invoicing for Windows and Mac $VERSION" --notes "Windows: Perfect-Invoicing-Setup.exe · Mac (Apple chip and Intel): Perfect-Invoicing.dmg. The program updates itself from these files."
+            gh release create "$TAG" files/* -R "$GITHUB_REPOSITORY" --latest --title "Perfect Invoicing $VERSION" --notes "$NOTES"
           fi
       - name: The public links answer without a sign-in
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           BASE="https://github.com/$GITHUB_REPOSITORY/releases/latest/download"
-          for f in Perfect-Invoicing-Setup.exe Perfect-Invoicing.dmg latest.yml latest-mac.yml; do
+          FILES="Perfect-Invoicing-Setup.exe latest.yml ping.png"
+          if gh release view "desktop-v${{ needs.build.outputs.version }}" -R "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' 2>/dev/null | grep -q 'Perfect-Invoicing.dmg'; then FILES="$FILES Perfect-Invoicing.dmg latest-mac.yml"; fi  # Mac off: not checked
+          for f in $FILES; do
             code=$(curl -sIL -o /dev/null -w '%{http_code}' "$BASE/$f")
             echo "$f: $code"
             [ "$code" = "200" ] || { echo "::error::$BASE/$f does not answer with the file"; exit 1; }
